@@ -16,16 +16,33 @@ Bosnian is decoded with the Croatian token (`ASR_DECODE_LANG_MAP=bs:hr`).
 
 ## Install (Docker, recommended)
 
+The engine runs on its own server (or next to the app). It needs two files,
+`docker-compose.yml` and `.env`; the image comes from
+`ghcr.io/dseremet/dictation-engine`, published by CI from `main`.
+
 ```bash
-cd engine
-cp .env.example .env            # set ASR_API_KEYS
-docker compose -f docker-compose.example.yml up -d --build
-docker compose -f docker-compose.example.yml logs -f    # first start downloads ~1.6 GB into the models volume
-curl -s http://dictation-engine:8000/health             # from another container; see "Smoke test" for localhost
+mkdir -p /opt/dictation-engine && cd /opt/dictation-engine
+curl -fsSLO https://raw.githubusercontent.com/dseremet/dictation/main/engine/docker-compose.yml
+curl -fsSL  https://raw.githubusercontent.com/dseremet/dictation/main/engine/.env.example -o .env
+# edit .env: ASR_API_KEYS (openssl rand -hex 32), ENGINE_BIND (this server's private IP), ASR_CPU_THREADS
+docker compose pull && docker compose up -d
+docker compose logs -f          # first start downloads ~1.6 GB into the models volume
+curl -s http://<ENGINE_BIND>:8321/health
 ```
 
-The example compose file runs the container **read-only, non-root, `cap_drop: ALL`,
-no published ports**, with `/tmp` on tmpfs. Audio never touches a disk: the
+From a source checkout, build instead of pulling:
+
+```bash
+cd engine && cp .env.example .env
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+`ENGINE_*` variables in `.env` are read by Compose only (bind address, port,
+image tag, memory limit). `ASR_*` variables are the engine's own settings; never
+give a Compose variable an `ASR_` name, the engine would read it too.
+
+The compose file runs the container **read-only, non-root, `cap_drop: ALL`**,
+publishes the port only on `ENGINE_BIND` (loopback by default), with `/tmp` on tmpfs. Audio never touches a disk: the
 upload goes to `/tmp/asr/<uuid>`, is decoded to memory and deleted before the
 response is sent. Other services reach it at `http://dictation-engine:8000` on
 the compose network; for a local smoke test uncomment the
@@ -121,30 +138,17 @@ curl -s http://127.0.0.1:8321/v1/audio/transcriptions \
 
 ## docker-compose (production shape)
 
-```yaml
-services:
-  dictation-engine:
-    image: ditactic/asr-engine:cpu
-    env_file: .env
-    volumes: [asr-models:/models]
-    tmpfs: ["/tmp:size=1g,mode=1777"]
-    read_only: true
-    user: "10001:10001"
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    # ports: ["127.0.0.1:8321:8000"]      # only if the consumer is not on this network
-    deploy: { resources: { limits: { memory: 4g } } }
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
-      interval: 30s
-      start_period: 10m
-    restart: unless-stopped
-    stop_grace_period: 11m
-volumes:
-  asr-models:
-```
+See [`docker-compose.yml`](docker-compose.yml): pulls
+`ghcr.io/dseremet/dictation-engine:${ENGINE_IMAGE_TAG:-cpu}`, publishes
+`${ENGINE_BIND:-127.0.0.1}:${ENGINE_PORT:-8321}`, read-only root, user 10001,
+`cap_drop: ALL`, `no-new-privileges`, tmpfs `/tmp`, models in the `asr-models`
+volume, 4 GB memory limit, healthcheck on `/health`, 11-minute stop grace so an
+in-flight dictation finishes, rotated JSON logs.
+[`docker-compose.build.yml`](docker-compose.build.yml) adds the local build.
 
-The full file is `docker-compose.example.yml`.
+Image tags: `cpu` (latest `main`), `cpu-<short sha>` (every build from main),
+`cpu-<version>` for `engine-vX.Y.Z` git tags. Pin a production server with
+`ENGINE_IMAGE_TAG=cpu-<sha>`; images are `linux/amd64`.
 
 ## Normaliser
 

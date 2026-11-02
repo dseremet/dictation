@@ -303,26 +303,14 @@ $fake->failWith('engine down', retryable: false);     // next upload ends in sta
 
 ## Engine
 
-The default driver expects the self-hosted engine from this repository. Minimal `docker-compose`:
+The default driver expects the self-hosted engine from this repository. The engine has its own compose file and `.env` ([`engine/docker-compose.yml`](../../engine/docker-compose.yml)); run it on a separate server or next to the app. The Laravel side only needs its address and token:
 
-```yaml
-services:
-  dictation-engine:
-    image: ghcr.io/dseremet/dictation-engine:cpu
-    environment:
-      ASR_MODEL: large-v3-turbo
-      ASR_COMPUTE_TYPE: int8
-      ASR_API_KEYS: ${DICTATION_ENGINE_TOKEN}
-      ASR_DEFAULT_LANGUAGE: auto
-    volumes:
-      - dictation-models:/models
-    ports:
-      - "127.0.0.1:8321:8000"
-    read_only: true
-    tmpfs: [/tmp]
-volumes:
-  dictation-models:
 ```
+DICTATION_ENGINE_URL=http://10.0.0.12:8321      # engine server's private address
+DICTATION_ENGINE_TOKEN=<one of the engine's ASR_API_KEYS>
+```
+
+The transcription CPU is spent on the engine host; the queue worker only uploads the file and waits for the answer.
 
 See [`engine/README.md`](../../engine/README.md) and [`docs/deploy.md`](../../docs/deploy.md) for sizing (a 5-minute dictation takes 2-4 minutes on 8 vCPUs), GPU images and model management. Pointing the driver at OpenAI instead is a config change: `DICTATION_ENGINE_URL=https://api.openai.com`, `DICTATION_ENGINE_TOKEN=sk-...`, `DICTATION_ENGINE_MODEL=whisper-1`.
 

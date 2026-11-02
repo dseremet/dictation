@@ -1,0 +1,9 @@
+# Build the engine image from this checkout instead of pulling it from GHCR.
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+# For a GPU host use Dockerfile.cuda and ENGINE_IMAGE_TAG=cuda (needs the NVIDIA
+# container toolkit and a `gpus: all` device reservation).
+services:
+  dictation-engine:
+    build:
+      context: .
+      dockerfile: ${ENGINE_DOCKERFILE:-Dockerfile.cpu}

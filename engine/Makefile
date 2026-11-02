@@ -1,10 +1,10 @@
 # Engine developer targets. Everything runs inside Docker so the host needs
 # neither Python 3.11 nor ffmpeg.
 
-IMAGE_DEV   ?= ditactic/asr-engine-dev
-IMAGE_CPU   ?= ditactic/asr-engine:cpu
-IMAGE_CUDA  ?= ditactic/asr-engine:cuda
-IMAGE_CONV  ?= ditactic/asr-engine-convert
+IMAGE_DEV   ?= dictation-engine-dev
+IMAGE_CPU   ?= ghcr.io/dseremet/dictation-engine:cpu
+IMAGE_CUDA  ?= ghcr.io/dseremet/dictation-engine:cuda
+IMAGE_CONV  ?= dictation-engine-convert
 ENGINE_DIR  := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 MODELS_DIR  ?= $(ENGINE_DIR)/models
 RUN_DEV      = docker run --rm -t -v "$(ENGINE_DIR):/app" -v "$(MODELS_DIR):/app/models" -w /app

@@ -1,0 +1,51 @@
+# Dictation engine: the one file you copy to the engine server.
+#
+#   mkdir -p /opt/dictation-engine && cd /opt/dictation-engine
+#   curl -fsSLO https://raw.githubusercontent.com/dseremet/dictation/main/engine/docker-compose.yml
+#   curl -fsSL  https://raw.githubusercontent.com/dseremet/dictation/main/engine/.env.example -o .env
+#   # edit .env: ASR_API_KEYS, ENGINE_BIND, ASR_CPU_THREADS
+#   docker compose pull && docker compose up -d
+#
+# The image is published by CI to ghcr.io/dseremet/dictation-engine. To build
+# from a source checkout instead, add the override:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+#
+# Security: the engine receives patient audio. ENGINE_BIND must be a private
+# address (or 127.0.0.1 when Laravel runs on the same host); firewall the port
+# so only the Laravel server can reach it, and put TLS in front of it if the two
+# servers do not share a private network.
+services:
+  dictation-engine:
+    image: ghcr.io/dseremet/dictation-engine:${ENGINE_IMAGE_TAG:-cpu}
+    env_file: .env
+    environment:
+      ASR_TMP_DIR: /tmp/asr
+      ASR_CACHE_DIR: /models
+    ports:
+      - "${ENGINE_BIND:-127.0.0.1}:${ENGINE_PORT:-8321}:8000"
+    volumes:
+      - asr-models:/models                   # weights, downloaded on first start (~1.6 GB)
+    tmpfs:
+      - /tmp:size=1g,mode=1777               # uploads and decoded audio never touch disk
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    deploy:
+      resources:
+        limits:
+          memory: ${ENGINE_MEMORY_LIMIT:-4g}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10m                       # first start downloads the model
+      retries: 3
+    restart: unless-stopped
+    stop_grace_period: 11m                    # let an in-flight dictation finish
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+volumes:
+  asr-models:

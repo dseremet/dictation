@@ -37,7 +37,8 @@ pointed at the self-hosted engine (default) or at any compatible hosted API.
 
 ```bash
 # 1. Engine
-cd engine && cp .env.example .env && docker compose -f docker-compose.example.yml up -d
+# on the engine server: docker-compose.yml + .env from engine/, then
+docker compose pull && docker compose up -d
 
 # 2. Laravel
 composer require ditactic/dictation-laravel
