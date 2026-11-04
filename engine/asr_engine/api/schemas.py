@@ -77,3 +77,14 @@ class Health(BaseModel):
     waiting: int = 0
     uptime_s: float = 0.0
     version: str
+
+
+class NormalizeRequest(BaseModel):
+    """``POST /v1/text/normalize``: run the BHS normaliser over plain texts."""
+
+    language: str
+    texts: list[str] = Field(min_length=1, max_length=200)
+
+
+class NormalizeResponse(BaseModel):
+    texts: list[str]

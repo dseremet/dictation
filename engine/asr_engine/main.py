@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from asr_engine import __version__
-from asr_engine.api import health, models, transcriptions
+from asr_engine.api import health, models, text, transcriptions
 from asr_engine.api.errors import install_error_handlers
 from asr_engine.asr.engine import AsrEngine, Slots
 from asr_engine.config import Settings, get_settings
@@ -62,6 +62,7 @@ def create_app(settings: Settings | None = None, engine: Any | None = None, glos
     app.include_router(health.router)
     app.include_router(models.router)
     app.include_router(transcriptions.router)
+    app.include_router(text.router)
     return app
 
 

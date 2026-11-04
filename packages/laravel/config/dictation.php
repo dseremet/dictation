@@ -44,6 +44,10 @@ return [
             'timeout' => (int) env('DICTATION_ENGINE_TIMEOUT', 600),
             'connect_timeout' => 10,
 
+            // Seconds for POST /v1/text/normalize (TextNormalizer). Short on
+            // purpose: callers fall back to raw text when it times out.
+            'normalize_timeout' => (int) env('DICTATION_NORMALIZE_TIMEOUT', 30),
+
             // `verbose_json` returns segments + the engine's `x_ditactic`
             // block (raw text, warnings, processing time). `json` is smaller.
             'verbose' => true,
@@ -62,6 +66,12 @@ return [
         ],
 
     ],
+
+    // Ask the engine for per-word timings on every recording. A recording can
+    // also ask for them alone with context `word_timestamps: 1` (used to split
+    // one long dictation into form fields). They are stored inside each
+    // segment as `words`.
+    'word_timestamps' => (bool) env('DICTATION_WORD_TIMESTAMPS', false),
 
     /*
     |--------------------------------------------------------------------------

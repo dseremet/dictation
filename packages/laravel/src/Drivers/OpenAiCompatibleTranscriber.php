@@ -2,6 +2,7 @@
 
 namespace Ditactic\Dictation\Drivers;
 
+use Ditactic\Dictation\Contracts\TextNormalizer;
 use Ditactic\Dictation\Contracts\Transcriber;
 use Ditactic\Dictation\DTO\TranscriptionRequest;
 use Ditactic\Dictation\DTO\TranscriptionResult;
@@ -16,7 +17,7 @@ use Illuminate\Http\Client\Response;
  * engine (which adds the `glossary` field and the `x_ditactic` response block)
  * and against OpenAI or any compatible API (extra fields are ignored there).
  */
-class OpenAiCompatibleTranscriber implements Transcriber
+class OpenAiCompatibleTranscriber implements TextNormalizer, Transcriber
 {
     public function __construct(
         protected HttpFactory $http,
@@ -40,6 +41,13 @@ class OpenAiCompatibleTranscriber implements Transcriber
 
         if ($request->language !== '' && $request->language !== 'auto') {
             $fields['language'] = $request->language;
+        }
+
+        if ($request->wordTimestamps) {
+            // Repeated multipart field; OpenAI returns no segments when only
+            // `word` is requested, so ask for both.
+            $fields[] = ['name' => 'timestamp_granularities[]', 'contents' => 'segment'];
+            $fields[] = ['name' => 'timestamp_granularities[]', 'contents' => 'word'];
         }
 
         if ($request->prompt !== null && $request->prompt !== '') {
@@ -78,6 +86,44 @@ class OpenAiCompatibleTranscriber implements Transcriber
         }
 
         return $this->parse($response, $model);
+    }
+
+    /**
+     * POST /v1/text/normalize (self-hosted engine only).
+     *
+     * @param  list<string>  $texts
+     * @return list<string>
+     */
+    public function normalizeTexts(array $texts, string $language): array
+    {
+        if ($texts === []) {
+            return [];
+        }
+
+        try {
+            $response = $this->pendingRequest()
+                ->timeout((int) ($this->config['normalize_timeout'] ?? 30))
+                ->asJson()
+                ->post(rtrim($this->baseUrl(), '/').'/v1/text/normalize', [
+                    'language' => $language,
+                    'texts' => array_values($texts),
+                ]);
+        } catch (ConnectionException $e) {
+            throw TranscriptionException::retryable('Transcription engine unreachable: '.$e->getMessage(), null, $e);
+        }
+
+        if ($response->failed()) {
+            $status = $response->status();
+
+            throw new TranscriptionException("Normalize endpoint returned HTTP {$status}: {$this->errorMessage($response)}", $status >= 500, $status);
+        }
+
+        $out = $response->json('texts');
+        if (! is_array($out) || count($out) !== count($texts)) {
+            throw TranscriptionException::permanent('Normalize endpoint returned an unexpected body.');
+        }
+
+        return array_values(array_map('strval', $out));
     }
 
     /** GET /health on the engine (not part of the OpenAI API; may 404 elsewhere). */
@@ -162,6 +208,8 @@ class OpenAiCompatibleTranscriber implements Transcriber
             ];
         }
 
+        $segments = $this->attachWords($segments, (array) ($body['words'] ?? []));
+
         $duration = $body['duration'] ?? null;
 
         return new TranscriptionResult(
@@ -175,6 +223,57 @@ class OpenAiCompatibleTranscriber implements Transcriber
             processingMs: isset($extra['processing_ms']) && is_numeric($extra['processing_ms']) ? (int) $extra['processing_ms'] : null,
             raw: $body,
         );
+    }
+
+    /**
+     * Put each word into the segment whose time range holds the word's midpoint.
+     *
+     * @param  array<int, array<string, mixed>>  $segments
+     * @param  array<int, mixed>  $words
+     * @return array<int, array<string, mixed>>
+     */
+    protected function attachWords(array $segments, array $words): array
+    {
+        if ($words === []) {
+            return $segments;
+        }
+        if ($segments === []) {
+            $valid = array_values(array_filter($words, fn ($w) => is_array($w) && isset($w['start'], $w['end'])));
+            if ($valid === []) {
+                return $segments;
+            }
+            $segments = [[
+                'id' => 0,
+                'start' => (float) $valid[0]['start'],
+                'end' => (float) end($valid)['end'],
+                'text' => trim(implode(' ', array_map(fn ($w) => trim((string) ($w['word'] ?? '')), $valid))),
+            ]];
+        }
+
+        foreach ($segments as $i => $segment) {
+            $segments[$i]['words'] = [];
+        }
+
+        foreach ($words as $word) {
+            if (! is_array($word) || ! isset($word['start'], $word['end'])) {
+                continue;
+            }
+            $text = trim((string) ($word['word'] ?? ''));
+            if ($text === '') {
+                continue;
+            }
+            $start = (float) $word['start'];
+            $end = (float) $word['end'];
+            $mid = ($start + $end) / 2;
+            foreach ($segments as $i => $segment) {
+                if ($mid >= $segment['start'] && $mid <= $segment['end']) {
+                    $segments[$i]['words'][] = ['word' => $text, 'start' => $start, 'end' => $end];
+                    break;
+                }
+            }
+        }
+
+        return $segments;
     }
 
     protected function errorMessage(Response $response): string

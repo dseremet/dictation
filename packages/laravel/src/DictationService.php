@@ -191,6 +191,7 @@ class DictationService
                 language: $recording->language_hint ?: config('dictation.language_default', 'auto'),
                 prompt: $prompt['prompt'],
                 glossary: $prompt['glossary'],
+                wordTimestamps: (bool) ($recording->context['word_timestamps'] ?? config('dictation.word_timestamps', false)),
             );
 
             $result = $this->manager->driver()->transcribe($request);

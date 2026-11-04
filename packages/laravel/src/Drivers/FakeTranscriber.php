@@ -3,6 +3,7 @@
 namespace Ditactic\Dictation\Drivers;
 
 use Closure;
+use Ditactic\Dictation\Contracts\TextNormalizer;
 use Ditactic\Dictation\Contracts\Transcriber;
 use Ditactic\Dictation\DTO\TranscriptionRequest;
 use Ditactic\Dictation\DTO\TranscriptionResult;
@@ -14,7 +15,7 @@ use Throwable;
  * Returns a configurable transcript without calling any engine.
  * Used by `Dictation::fake()` in host test suites and as a local dev driver.
  */
-class FakeTranscriber implements Transcriber
+class FakeTranscriber implements TextNormalizer, Transcriber
 {
     /** @var array<int, TranscriptionRequest> */
     public array $requests = [];
@@ -93,6 +94,12 @@ class FakeTranscriber implements Transcriber
     }
 
     // ---------------------------------------------------------------- assertions for host tests
+
+    /** Identity: the fake has no normaliser. */
+    public function normalizeTexts(array $texts, string $language): array
+    {
+        return array_values(array_map('strval', $texts));
+    }
 
     public function assertTranscribed(?Closure $callback = null): void
     {

@@ -132,6 +132,22 @@ class UploadFlowTest extends TestCase
         $this->assertSame('video/webm', $recording->mime);
     }
 
+    public function test_word_timestamps_follow_context_then_config(): void
+    {
+        $fake = Dictation::fake('x');
+        $user = $this->user();
+
+        $this->actingAs($user)->postJson('/api/dictation', $this->uploadPayload(['context' => ['word_timestamps' => 1]]))->assertCreated();
+        $this->assertTrue($fake->lastRequest()->wordTimestamps);
+
+        $this->actingAs($user)->postJson('/api/dictation', $this->uploadPayload())->assertCreated();
+        $this->assertFalse($fake->lastRequest()->wordTimestamps);
+
+        config(['dictation.word_timestamps' => true]);
+        $this->actingAs($user)->postJson('/api/dictation', $this->uploadPayload())->assertCreated();
+        $this->assertTrue($fake->lastRequest()->wordTimestamps);
+    }
+
     public function test_language_defaults_to_config_when_omitted(): void
     {
         config(['dictation.language_default' => 'hr']);

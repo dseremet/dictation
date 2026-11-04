@@ -200,4 +200,129 @@ class OpenAiCompatibleTranscriberTest extends TestCase
         Dictation::extend('custom', fn () => new \Ditactic\Dictation\Drivers\FakeTranscriber(['text' => 'custom']));
         $this->assertSame('custom', Dictation::driver('custom')->transcribe(new TranscriptionRequest($this->file, 'audio/webm', 'bs'))->text);
     }
+
+    /** Every value sent for a repeated multipart field. */
+    protected function fields(Request $request, string $name): array
+    {
+        $values = [];
+        foreach ($request->data() as $part) {
+            if (($part['name'] ?? null) === $name && ! isset($part['filename'])) {
+                $values[] = $part['contents'];
+            }
+        }
+
+        return $values;
+    }
+
+    public function test_requests_segment_and_word_timestamps_only_when_asked(): void
+    {
+        Http::fake(['engine.test:8000/v1/audio/transcriptions' => Http::response(['text' => 'x', 'segments' => []])]);
+
+        $this->driver()->transcribe(new TranscriptionRequest($this->file, 'audio/webm', 'hr', wordTimestamps: true));
+        $this->driver()->transcribe(new TranscriptionRequest($this->file, 'audio/webm', 'hr'));
+
+        $sent = Http::recorded()->map(fn ($pair) => $this->fields($pair[0], 'timestamp_granularities[]'))->all();
+        // OpenAI drops segments when only `word` is asked for, so both are sent.
+        $this->assertSame([['segment', 'word'], []], $sent);
+    }
+
+    public function test_words_without_segments_become_one_segment(): void
+    {
+        Http::fake(['engine.test:8000/v1/audio/transcriptions' => Http::response([
+            'text' => 'a b',
+            'words' => [
+                ['word' => 'a', 'start' => 0.2, 'end' => 0.8],
+                ['word' => 'b', 'start' => 1.2, 'end' => 1.8],
+            ],
+        ])]);
+
+        $result = $this->driver()->transcribe(new TranscriptionRequest($this->file, 'audio/webm', 'hr', wordTimestamps: true));
+
+        $this->assertCount(1, $result->segments);
+        $this->assertSame(['start' => 0.2, 'end' => 1.8, 'text' => 'a b'], array_intersect_key($result->segments[0], array_flip(['start', 'end', 'text'])));
+        $this->assertSame(['a', 'b'], array_column($result->segments[0]['words'], 'word'));
+    }
+
+    public function test_normalize_texts_uses_its_own_short_timeout(): void
+    {
+        $timeouts = [];
+        Http::fake(function ($request, $options) use (&$timeouts) {
+            $timeouts[] = $options['timeout'] ?? null;
+
+            return Http::response(['texts' => ['x']]);
+        });
+
+        $this->driver(['normalize_timeout' => 15])->normalizeTexts(['x'], 'hr');
+        $this->driver()->normalizeTexts(['x'], 'hr');
+
+        $this->assertSame([15, 30], $timeouts);
+    }
+
+    public function test_words_are_attached_to_their_segments(): void
+    {
+        Http::fake(['engine.test:8000/v1/audio/transcriptions' => Http::response([
+            'text' => 'a b c d',
+            'segments' => [
+                ['id' => 0, 'start' => 0.0, 'end' => 2.0, 'text' => 'a b'],
+                ['id' => 1, 'start' => 2.0, 'end' => 4.0, 'text' => 'c d'],
+            ],
+            'words' => [
+                ['word' => ' a', 'start' => 0.2, 'end' => 0.8, 'probability' => 0.9],
+                ['word' => 'b', 'start' => 1.2, 'end' => 1.8],
+                ['word' => 'c', 'start' => 2.2, 'end' => 2.8],
+                ['word' => 'd', 'start' => 3.2, 'end' => 3.8],
+            ],
+        ])]);
+
+        $result = $this->driver()->transcribe(new TranscriptionRequest($this->file, 'audio/webm', 'hr', wordTimestamps: true));
+
+        $this->assertSame(['a', 'b'], array_column($result->segments[0]['words'], 'word'));
+        $this->assertSame(['c', 'd'], array_column($result->segments[1]['words'], 'word'));
+        $this->assertSame(['word' => 'c', 'start' => 2.2, 'end' => 2.8], $result->segments[1]['words'][0]);
+    }
+
+    public function test_segments_have_no_words_key_without_words_in_the_response(): void
+    {
+        Http::fake(['engine.test:8000/v1/audio/transcriptions' => Http::response([
+            'text' => 'a', 'segments' => [['id' => 0, 'start' => 0.0, 'end' => 1.0, 'text' => 'a']],
+        ])]);
+
+        $result = $this->driver()->transcribe(new TranscriptionRequest($this->file, 'audio/webm', 'hr'));
+
+        $this->assertArrayNotHasKey('words', $result->segments[0]);
+    }
+
+    public function test_normalize_texts_posts_to_engine(): void
+    {
+        Http::fake(['engine.test:8000/v1/text/normalize' => Http::response(['texts' => ['120/80', '']])]);
+
+        $out = $this->driver()->normalizeTexts(['sto dvadeset sa osamdeset', ''], 'hr');
+
+        $this->assertSame(['120/80', ''], $out);
+        Http::assertSent(fn (Request $r) => $r->url() === 'http://engine.test:8000/v1/text/normalize'
+            && $r->hasHeader('Authorization', 'Bearer secret-token')
+            && $r['language'] === 'hr'
+            && $r['texts'] === ['sto dvadeset sa osamdeset', '']);
+    }
+
+    public function test_normalize_texts_throws_on_server_error(): void
+    {
+        Http::fake(['engine.test:8000/v1/text/normalize' => Http::response(['error' => ['message' => 'boom']], 500)]);
+
+        $this->expectException(TranscriptionException::class);
+        $this->driver()->normalizeTexts(['x'], 'hr');
+    }
+
+    public function test_normalize_texts_throws_on_mismatched_length(): void
+    {
+        Http::fake(['engine.test:8000/v1/text/normalize' => Http::response(['texts' => ['only one']])]);
+
+        $this->expectException(TranscriptionException::class);
+        $this->driver()->normalizeTexts(['a', 'b'], 'hr');
+    }
+
+    public function test_fake_driver_normalizes_as_identity(): void
+    {
+        $this->assertSame(['a', 'b'], Dictation::fake('x')->normalizeTexts(['a', 'b'], 'hr'));
+    }
 }

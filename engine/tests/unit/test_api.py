@@ -184,3 +184,28 @@ def test_503_while_loading(tmp_path, glossary) -> None:
         assert c.get("/health").status_code == 503
         r = c.post("/v1/audio/transcriptions", files=upload())
         assert r.status_code == 503 and r.headers.get("retry-after")
+
+
+def test_normalize_endpoint_normalizes_each_text(client) -> None:
+    r = client.post("/v1/text/normalize", json={"language": "hr", "texts": ["pritisak sto dvadeset sa osamdeset tačka", ""]})
+    assert r.status_code == 200
+    out = r.json()["texts"]
+    assert len(out) == 2
+    assert "120/80" in out[0]
+    assert out[1] == ""
+
+
+def test_normalize_endpoint_requires_key(auth_client) -> None:
+    body = {"language": "hr", "texts": ["sto"]}
+    assert auth_client.post("/v1/text/normalize", json=body).status_code == 401
+    assert auth_client.post("/v1/text/normalize", json=body, headers={"Authorization": "Bearer secret-1"}).status_code == 200
+
+
+def test_normalize_endpoint_rejects_too_many_texts(client) -> None:
+    r = client.post("/v1/text/normalize", json={"language": "hr", "texts": ["a"] * 201})
+    assert r.status_code == 422
+
+
+def test_normalize_endpoint_rejects_unknown_language(client) -> None:
+    r = client.post("/v1/text/normalize", json={"language": "en", "texts": ["a"]})
+    assert r.status_code == 422

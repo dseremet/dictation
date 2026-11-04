@@ -12,6 +12,7 @@ final class TranscriptionRequest
      * @param  array<int, array{canonical: string, variants: array<int, string>, weight: int|float}>  $glossary  Engine glossary entries.
      * @param  string|null  $model  Overrides the driver's configured model.
      * @param  array<string, mixed>  $options  Driver-specific extras.
+     * @param  bool  $wordTimestamps  Ask the engine for per-word timings (stored inside each segment as `words`).
      */
     public function __construct(
         public readonly string $path,
@@ -21,6 +22,7 @@ final class TranscriptionRequest
         public readonly array $glossary = [],
         public readonly ?string $model = null,
         public readonly array $options = [],
+        public readonly bool $wordTimestamps = false,
     ) {
     }
 
