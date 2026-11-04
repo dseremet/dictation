@@ -44,9 +44,9 @@ give a Compose variable an `ASR_` name, the engine would read it too.
 The compose file runs the container **read-only, non-root, `cap_drop: ALL`**,
 publishes the port only on `ENGINE_BIND` (loopback by default), with `/tmp` on tmpfs. Audio never touches a disk: the
 upload goes to `/tmp/asr/<uuid>`, is decoded to memory and deleted before the
-response is sent. Other services reach it at `http://dictation-engine:8000` on
-the compose network; for a local smoke test uncomment the
-`127.0.0.1:8321:8000` port mapping.
+response is sent. The host reaches it at `http://<ENGINE_BIND>:<ENGINE_PORT>`
+(`http://127.0.0.1:8321` by default); other services on the same compose network
+can use `http://dictation-engine:8000`.
 
 Images: `Dockerfile.cpu` (python:3.11-slim + ffmpeg), `Dockerfile.cuda`
 (CUDA 12.4 + cuDNN runtime, `float16`), `Dockerfile.convert` (transformers →
@@ -96,7 +96,7 @@ Errors use the OpenAI envelope `{"error":{"message","type","param","code"}}`:
 
 ### Smoke test
 
-With the port mapping enabled (`127.0.0.1:8321`):
+With the default `ENGINE_BIND=127.0.0.1` and `ENGINE_PORT=8321`:
 
 ```bash
 curl -s http://127.0.0.1:8321/health
