@@ -89,6 +89,12 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
     onError(err) {
       fail(err)
     },
+    onPiece(piece) {
+      if (source) options.onPiece?.(piece)
+    },
+    onPiecesFailed() {
+      if (source) options.onPiecesFailed?.()
+    },
   }
 
   function createSource(): RecordingSource {
@@ -100,6 +106,7 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
       mimeTypes: options.mimeTypes,
       timesliceMs: options.timesliceMs,
       constraints: options.constraints,
+      pieces: options.onPiece ? options.pieces : false,
     })
   }
 

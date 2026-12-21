@@ -55,6 +55,15 @@ using `MediaRecorder`; the same Vue code serves both.
    field; the recording stays listed on the owning object with playback,
    correction and delete.
 
+## Chunked takes
+
+With `chunked: true` the page does not wait for stop: the recorder cuts the take at pauses into
+standalone files of roughly 20–45 s and uploads each to `{mount}/{uuid}/parts` while recording.
+Every piece is transcribed by its own job, and `{mount}/{uuid}/finish` (full audio for playback and
+fallback) lets `AssembleRecording` join them with time-shifted segments. Only the last piece is left
+to transcribe when the doctor stops. Any missing or failed piece falls back to transcribing the full
+file, so a take never ends with less text than a single upload would give.
+
 ## Languages
 
 `bs`, `hr`, `sr` or `auto`. Whisper has little Bosnian training data, so the

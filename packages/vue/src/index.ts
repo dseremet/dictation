@@ -2,6 +2,7 @@ export { useRecorder, normalizeRecorderError } from './recorder/useRecorder'
 export type { UseRecorderReturn } from './recorder/useRecorder'
 export { MediaRecorderSource, DEFAULT_MIME_TYPES, pickMimeType, mapMediaError, isMediaRecorderSupported } from './recorder/mediaRecorderSource'
 export { NativeBridgeSource, hasNativeBridge, getBridgeMarker } from './recorder/nativeBridgeSource'
+export { PieceCutter, DEFAULT_PIECE_OPTIONS } from './recorder/pieceCutter'
 
 export { useDictation, extensionForMime, finalTextOf, isTerminalStatus } from './useDictation'
 export type { UseDictationReturn } from './useDictation'
@@ -21,6 +22,8 @@ export type {
   RecorderError,
   RecorderErrorCode,
   RecorderResult,
+  RecorderPiece,
+  PieceOptions,
   RecordingSource,
   SourceCallbacks,
   SourceFactory,

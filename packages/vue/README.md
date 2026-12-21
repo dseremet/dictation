@@ -67,6 +67,13 @@ or write your own `{ post, get, patch, delete }` returning `{ data }`.
 Upload payload (`POST endpoints.create`, multipart): `audio` (`recording.webm` / `.m4a` / `.ogg`),
 `language`, `duration_ms`, `context[key]=value`, `recordable_type`, `recordable_id`.
 
+Chunked takes: pass `chunked: true` and `endpoints.parts(uuid)` / `endpoints.finish(uuid)`. The
+`MediaRecorder` source then runs a second recorder that is cut at pauses (`recorder.pieces`:
+`minMs` 20 s, `maxMs` 45 s, `silenceMs` 500) and every piece is uploaded while the doctor keeps
+talking. `transcribedMs` reports the server's progress. A take with no cut, a take that could not be
+opened and the native bridge all keep the single upload at the end; a piece that fails three times
+makes `finish` ask the server for the whole-file fallback.
+
 Error codes (`error.code`): `permission_denied`, `unsupported`, `busy`,
 `interrupted`, `too_long`, `empty`, `upload_failed`, `transcription_failed`,
 `timeout`, `poll_failed`, `retry_failed`.
