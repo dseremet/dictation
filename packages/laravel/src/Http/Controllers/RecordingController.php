@@ -6,6 +6,8 @@ use Ditactic\Dictation\Contracts\OwnerResolver;
 use Ditactic\Dictation\Contracts\RecordingAuthorizer;
 use Ditactic\Dictation\DictationService;
 use Ditactic\Dictation\Exceptions\InvalidUploadException;
+use Ditactic\Dictation\Http\Requests\FinishRecordingRequest;
+use Ditactic\Dictation\Http\Requests\StorePartRequest;
 use Ditactic\Dictation\Http\Requests\StoreRecordingRequest;
 use Ditactic\Dictation\Http\Requests\UpdateRecordingRequest;
 use Ditactic\Dictation\Http\Resources\RecordingResource;
@@ -53,6 +55,8 @@ class RecordingController extends Controller
 
         if (! empty($validated['status'])) {
             $query->status($validated['status']);
+        } else {
+            $query->where('status', '!=', Recording::STATUS_RECORDING);
         }
 
         $recordings = $query->limit((int) ($validated['limit'] ?? 50))->get()
@@ -82,13 +86,20 @@ class RecordingController extends Controller
         }
 
         try {
-            $recording = $this->service->createFromUpload($request->file('audio'), [
-                'owner' => $owner,
-                'recordable' => $recordable,
-                'language' => $validated['language'] ?? null,
-                'duration_ms' => $validated['duration_ms'] ?? null,
-                'context' => $validated['context'] ?? null,
-            ], $user);
+            $recording = $request->boolean('chunked')
+                ? $this->service->createChunked([
+                    'owner' => $owner,
+                    'recordable' => $recordable,
+                    'language' => $validated['language'] ?? null,
+                    'context' => $validated['context'] ?? null,
+                ], $user)
+                : $this->service->createFromUpload($request->file('audio'), [
+                    'owner' => $owner,
+                    'recordable' => $recordable,
+                    'language' => $validated['language'] ?? null,
+                    'duration_ms' => $validated['duration_ms'] ?? null,
+                    'context' => $validated['context'] ?? null,
+                ], $user);
         } catch (InvalidUploadException $e) {
             throw $e->toValidationException();
         }
@@ -96,6 +107,62 @@ class RecordingController extends Controller
         return (new RecordingResource($recording->refresh()))
             ->response()
             ->setStatusCode(Response::HTTP_CREATED);
+    }
+
+    public function parts(StorePartRequest $request, string $recording): JsonResponse
+    {
+        $model = $this->findOrFail($recording);
+
+        $this->authorize($this->authorizer->canUpdate($request->user(), $model));
+        $this->ensureOpen($model);
+
+        $validated = $request->validated();
+
+        try {
+            $part = $this->service->storePart(
+                $model,
+                $request->file('audio'),
+                (int) $validated['index'],
+                (int) $validated['offset_ms'],
+                (int) $validated['duration_ms'],
+            );
+        } catch (InvalidUploadException $e) {
+            throw $e->toValidationException();
+        }
+
+        $part->refresh();
+
+        return response()->json(['data' => [
+            'index' => $part->index,
+            'status' => $part->status,
+            'offset_ms' => $part->offset_ms,
+            'duration_ms' => $part->duration_ms,
+        ]], Response::HTTP_CREATED);
+    }
+
+    public function finish(FinishRecordingRequest $request, string $recording): RecordingResource
+    {
+        $model = $this->findOrFail($recording);
+
+        $this->authorize($this->authorizer->canUpdate($request->user(), $model));
+        $this->ensureOpen($model);
+
+        $validated = $request->validated();
+
+        try {
+            $model = $this->service->finishChunked(
+                $model,
+                $request->file('audio'),
+                (int) $validated['parts'],
+                isset($validated['duration_ms']) ? (int) $validated['duration_ms'] : null,
+                $validated['context'] ?? null,
+                $request->boolean('fallback'),
+            );
+        } catch (InvalidUploadException $e) {
+            throw $e->toValidationException();
+        }
+
+        return new RecordingResource($model->refresh());
     }
 
     /** GET /{recording} */
@@ -149,6 +216,10 @@ class RecordingController extends Controller
 
         $this->authorize($this->authorizer->canUpdate($request->user(), $model));
 
+        if ($model->isRecording()) {
+            throw ValidationException::withMessages(['status' => ['The recording is still being recorded.']])->status(Response::HTTP_CONFLICT);
+        }
+
         if ($model->isDone()) {
             return (new RecordingResource($model))->response()->setStatusCode(Response::HTTP_OK);
         }
@@ -175,6 +246,13 @@ class RecordingController extends Controller
         }
 
         return $recording;
+    }
+
+    protected function ensureOpen(Recording $recording): void
+    {
+        if (! $recording->isRecording()) {
+            throw ValidationException::withMessages(['status' => ['The recording is no longer open.']])->status(Response::HTTP_CONFLICT);
+        }
     }
 
     protected function authorize(bool $allowed): void

@@ -20,6 +20,21 @@ export interface RecorderResult {
   durationMs: number
 }
 
+export interface PieceOptions {
+  minMs?: number
+  maxMs?: number
+  silenceMs?: number
+}
+
+export interface RecorderPiece {
+  index: number
+  blob: Blob
+  mime: string
+  offsetMs: number
+  durationMs: number
+  last: boolean
+}
+
 export interface SourceStatus {
   durationMs?: number
   state?: 'recording' | 'paused'
@@ -30,6 +45,8 @@ export interface SourceCallbacks {
   onLevel(level: number): void
   onStatus(status: SourceStatus): void
   onError(error: RecorderError): void
+  onPiece?(piece: RecorderPiece): void
+  onPiecesFailed?(): void
 }
 
 export interface SourceStartOptions {
@@ -55,6 +72,7 @@ export interface MediaRecorderSourceOptions {
   timesliceMs?: number
   /** Extra `getUserMedia` audio constraints merged over the defaults. */
   constraints?: MediaTrackConstraints
+  pieces?: PieceOptions | false
 }
 
 export interface NativeBridgeSourceOptions {
@@ -72,6 +90,8 @@ export interface UseRecorderOptions extends MediaRecorderSourceOptions {
   native?: NativeBridgeSourceOptions
   /** Show the browser "leave page?" prompt while recording. Default true. */
   warnBeforeUnload?: boolean
+  onPiece?: (piece: RecorderPiece) => void
+  onPiecesFailed?: () => void
 }
 
 // ---------------------------------------------------------------------------
@@ -98,7 +118,7 @@ export interface HttpAdapter {
 // API DTOs (ditactic/dictation-laravel RecordingResource)
 // ---------------------------------------------------------------------------
 
-export type RecordingStatus = 'pending' | 'processing' | 'done' | 'failed'
+export type RecordingStatus = 'recording' | 'pending' | 'processing' | 'done' | 'failed'
 
 export interface Recording {
   uuid: string
@@ -115,6 +135,7 @@ export interface Recording {
   created_at?: string | null
   audio_url?: string | null
   error?: string | null
+  transcribed_ms?: number | null
 }
 
 export interface DictationEndpoints {
@@ -125,6 +146,8 @@ export interface DictationEndpoints {
   audio: (uuid: string) => string
   retry?: (uuid: string) => string
   index?: string
+  parts?: (uuid: string) => string
+  finish?: (uuid: string) => string
 }
 
 export interface RecordableRef {
@@ -195,6 +218,7 @@ export interface UseDictationOptions {
   /** Push channel (e.g. Laravel Echo). Polling continues slowly as a fallback. */
   subscribe?: (uuid: string, callback: (recording: Recording) => void) => () => void
   recorder?: UseRecorderOptions
+  chunked?: boolean
   /** Bosnian defaults; override any key. */
   messages?: Partial<DictationMessages>
 }

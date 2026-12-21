@@ -99,7 +99,9 @@ This registers, relative to the group:
 | `PATCH` | `/{recording}` | `update` | `canUpdate` (body `{ "transcript_corrected": "..." }`, `null` clears) |
 | `DELETE` | `/{recording}` | `destroy` | `canDelete` (deletes the file, soft-deletes the row) |
 | `GET` | `/{recording}/audio` | `audio` | `canView` (streams the file, `Cache-Control: private, no-store`, supports `Range`) |
-| `POST` | `/{recording}/retry` | `retry` | `canUpdate` (re-queues a failed recording; `409` while still processing) |
+| `POST` | `/{recording}/retry` | `retry` | `canUpdate` (re-queues a failed recording; `409` while still processing or recording) |
+| `POST` | `/{recording}/parts` | `parts` | `canUpdate` (one piece of an open chunked take; `409` once finished) |
+| `POST` | `/{recording}/finish` | `finish` | `canUpdate` (closes a chunked take with the full audio) |
 
 `{recording}` is the UUID. `Dictation::routes(['only' => [...]])` and `['except' => [...]]` trim the set. If the `audio` route is not mounted, `audio_url` in responses is `null`.
 
@@ -114,6 +116,16 @@ This registers, relative to the group:
 | `duration_ms` | optional int, 0 .. `limits.max_duration_ms` |
 | `context[...]` | optional flat array of strings/numbers, max 20 keys. `context[field_label]` is used as a prompt hint and shown back to the UI. |
 | `recordable_type`, `recordable_id` | optional: morph-map alias (or an allow-listed class) + id of the model to attach to |
+
+### Chunked takes
+
+A long take can be transcribed while it is still being recorded:
+
+1. `POST /` with `chunked=1` and no `audio` opens the take (`status: recording`). Refused with `422` when `parts.enabled` is false.
+2. `POST /{recording}/parts` with `audio`, `index` (0-based), `offset_ms` and `duration_ms` for every piece; each piece gets its own `TranscribeRecordingPart` job. Re-sending an index replaces a piece that is not done yet.
+3. `POST /{recording}/finish` with the full `audio`, `parts` (count), `duration_ms`, `context[...]` (merged into the take's context) and optional `fallback=1`.
+
+`AssembleRecording` joins the pieces once all are done: segments and word timings are shifted by each piece's offset, so the result has the same shape as a whole-file transcription and `TranscriptionCompleted` fires once. A missing index, a failed piece or `fallback=1` transcribes the full audio instead. Piece files and rows are deleted afterwards. While a take is open, `index` hides it and `transcribed_ms` in the response reports how much of it is already transcribed. `dictation:requeue` marks takes untouched for `parts.stale_minutes` as failed.
 
 ### Response shape
 

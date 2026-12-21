@@ -1,7 +1,7 @@
 import { computed, getCurrentScope, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { describeError, unwrapRecording } from './http'
 import { normalizeRecorderError, useRecorder, type UseRecorderReturn } from './recorder/useRecorder'
-import type { DictationError, DictationPhase, RecorderResult, Recording, UseDictationOptions } from './types'
+import type { DictationError, DictationPhase, RecorderPiece, RecorderResult, Recording, UseDictationOptions } from './types'
 
 export interface UseDictationReturn {
   phase: Ref<DictationPhase>
@@ -11,6 +11,7 @@ export interface UseDictationReturn {
   error: Ref<DictationError | null>
   recorder: UseRecorderReturn
   durationMs: Ref<number>
+  transcribedMs: Ref<number>
   level: Ref<number>
   isNative: Ref<boolean>
   /** `uploading | transcribing`. */
@@ -50,6 +51,31 @@ export function extensionForMime(mime: string | null | undefined): string {
   return EXTENSIONS[base] ?? 'webm'
 }
 
+const PART_ATTEMPTS = 3
+const RETRY_DELAYS_MS = [1000, 3000]
+const PROGRESS_MS = 5000
+
+interface Take {
+  session: number
+  uuid: string | null
+  opening: Promise<string | null> | null
+  queue: Promise<void>
+  count: number
+  broken: boolean
+  unopened: boolean
+  closed: boolean
+  released: boolean
+  progress: ReturnType<typeof setTimeout> | null
+}
+
+function newTake(session: number): Take {
+  return { session, uuid: null, opening: null, queue: Promise.resolve(), count: 0, broken: false, unopened: false, closed: false, released: false, progress: null }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 export function isTerminalStatus(recording: Recording | null | undefined): boolean {
   return !!recording && (recording.status === 'done' || recording.status === 'failed')
 }
@@ -62,9 +88,16 @@ export function finalTextOf(recording: Recording | null | undefined): string {
 export function useDictation(options: UseDictationOptions): UseDictationReturn {
   const pollIntervalMs = options.pollIntervalMs ?? 1500
   const maxPollMs = options.maxPollMs ?? 10 * 60 * 1000
-  const recorder = useRecorder(options.recorder)
+  const chunked = !!options.chunked && !!options.endpoints.parts && !!options.endpoints.finish
+  const recorder = useRecorder(
+    chunked
+      ? { ...options.recorder, pieces: options.recorder?.pieces ?? {}, onPiece: handlePiece, onPiecesFailed: handlePiecesFailed }
+      : options.recorder,
+  )
 
   const phase = ref<DictationPhase>('idle')
+  const transcribedMs = ref(0)
+  let take: Take | null = null
   const recording = ref<Recording | null>(null)
   const transcript = ref('')
   const error = ref<DictationError | null>(null)
@@ -116,17 +149,20 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
     return value || 'auto'
   }
 
-  async function buildFormData(file: RecorderResult): Promise<FormData> {
-    const form = new FormData()
-    form.append('audio', file.blob, `recording.${extensionForMime(file.mime)}`)
-    form.append('language', await resolveLanguage())
-    form.append('duration_ms', String(Math.max(0, Math.round(file.durationMs))))
-
+  async function appendContext(form: FormData): Promise<void> {
     const context = typeof options.context === 'function' ? await options.context() : options.context
     for (const [key, value] of Object.entries(context ?? {})) {
       if (value === undefined || value === null) continue
       form.append(`context[${key}]`, typeof value === 'object' ? JSON.stringify(value) : String(value))
     }
+  }
+
+  async function buildFormData(file: RecorderResult | null): Promise<FormData> {
+    const form = new FormData()
+    if (file) form.append('audio', file.blob, `recording.${extensionForMime(file.mime)}`)
+    form.append('language', await resolveLanguage())
+    if (file) form.append('duration_ms', String(Math.max(0, Math.round(file.durationMs))))
+    await appendContext(form)
 
     const recordable = options.recordable ? await options.recordable() : null
     if (recordable && recordable.type && recordable.id !== undefined && recordable.id !== null) {
@@ -134,6 +170,133 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
       form.append('recordable_id', String(recordable.id))
     }
     return form
+  }
+
+  async function postWithRetry(url: string, form: FormData, alive: () => boolean): Promise<unknown> {
+    for (let attempt = 0; ; attempt += 1) {
+      if (!alive()) return null
+      try {
+        const response = await options.http.post(url, form, { headers: { Accept: 'application/json' } })
+        return response.data ?? null
+      } catch (err) {
+        if (attempt >= PART_ATTEMPTS - 1) throw err
+        await sleep(RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1])
+      }
+    }
+  }
+
+  function handlePiece(piece: RecorderPiece): void {
+    const current = take
+    if (!current || current.closed || current.session !== session) return
+    current.count = Math.max(current.count, piece.index + 1)
+    current.queue = current.queue.then(() => uploadPiece(current, piece))
+  }
+
+  function handlePiecesFailed(): void {
+    if (take && take.session === session) take.broken = true
+  }
+
+  function openTake(current: Take): Promise<string | null> {
+    current.opening ??= (async () => {
+      try {
+        const form = await buildFormData(null)
+        form.append('chunked', '1')
+        const response = await options.http.post(options.endpoints.create, form, { headers: { Accept: 'application/json' } })
+        const created = unwrapRecording<Recording>(response.data)
+        if (!created) throw new Error('Unexpected response from the upload endpoint')
+        current.uuid = created.uuid
+        if (current.session !== session) {
+          discardTake(current)
+          return null
+        }
+        return created.uuid
+      } catch {
+        current.unopened = true
+        return null
+      }
+    })()
+    return current.opening
+  }
+
+  async function uploadPiece(current: Take, piece: RecorderPiece): Promise<void> {
+    if (current.broken || current.unopened) return
+    const uuid = await openTake(current)
+    if (!uuid || current.session !== session) return
+    const form = new FormData()
+    form.append('audio', piece.blob, `part-${piece.index}.${extensionForMime(piece.mime)}`)
+    form.append('index', String(piece.index))
+    form.append('offset_ms', String(Math.max(0, Math.round(piece.offsetMs))))
+    form.append('duration_ms', String(Math.max(1, Math.round(piece.durationMs))))
+    try {
+      await postWithRetry(options.endpoints.parts!(uuid), form, () => current.session === session)
+      watchProgress(current)
+    } catch {
+      current.broken = true
+    }
+  }
+
+  function watchProgress(current: Take): void {
+    if (current.progress || current.closed) return
+    current.progress = setTimeout(async () => {
+      current.progress = null
+      if (current.closed || current.session !== session || !current.uuid) return
+      const response = await options.http.get(options.endpoints.show(current.uuid)).catch(() => null)
+      if (current.closed || current.session !== session) return
+      const latest = response ? unwrapRecording<Recording>(response.data) : null
+      if (latest && typeof latest.transcribed_ms === 'number') transcribedMs.value = latest.transcribed_ms
+      watchProgress(current)
+    }, PROGRESS_MS)
+  }
+
+  function closeTake(current: Take): void {
+    current.closed = true
+    if (current.progress) clearTimeout(current.progress)
+    current.progress = null
+  }
+
+  function discardTake(current: Take): void {
+    closeTake(current)
+    if (!current.uuid || current.released) return
+    current.released = true
+    void options.http.delete(options.endpoints.destroy(current.uuid)).catch(() => null)
+  }
+
+  async function finishTake(current: Take, file: RecorderResult, my: number): Promise<Recording | null> {
+    const uuid = current.uuid as string
+    let created: Recording | null = null
+    try {
+      const form = new FormData()
+      form.append('audio', file.blob, `recording.${extensionForMime(file.mime)}`)
+      form.append('parts', String(current.count))
+      form.append('duration_ms', String(Math.max(0, Math.round(file.durationMs))))
+      if (current.broken) form.append('fallback', '1')
+      await appendContext(form)
+      created = unwrapRecording<Recording>(await postWithRetry(options.endpoints.finish!(uuid), form, () => my === session))
+      if (my !== session) return null
+      if (!created) throw new Error('Unexpected response from the finish endpoint')
+    } catch (err) {
+      if (my !== session) return null
+      const latest = await options.http
+        .get(options.endpoints.show(uuid))
+        .then((response) => unwrapRecording<Recording>(response.data))
+        .catch(() => null)
+      if (my !== session) return null
+      if (!latest || latest.status === 'recording') {
+        setFailed({ code: 'upload_failed', message: describeError(err, 'Upload failed'), cause: err })
+        return null
+      }
+      created = latest
+    }
+
+    current.released = true
+    take = null
+    recording.value = created
+    if (isTerminalStatus(created)) {
+      settle(created)
+      return created
+    }
+    phase.value = 'transcribing'
+    return waitForResult(created.uuid, my)
   }
 
   function waitForResult(uuid: string, my: number): Promise<Recording | null> {
@@ -219,6 +382,9 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
     error.value = null
     recording.value = null
     transcript.value = ''
+    transcribedMs.value = 0
+    if (take) discardTake(take)
+    take = chunked ? newTake(my) : null
     phase.value = 'recording'
 
     const ok = await recorder.start()
@@ -250,6 +416,16 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
       }
 
       phase.value = 'uploading'
+
+      const current = take
+      if (current && current.session === my && current.count > 0) {
+        closeTake(current)
+        await current.queue
+        if (my !== session) return null
+        if (current.uuid && !current.unopened) return finishTake(current, file, my)
+      }
+      take = null
+
       let created: Recording | null
       try {
         const form = await buildFormData(file)
@@ -278,6 +454,9 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
 
   function cancel(): void {
     session += 1
+    if (take) discardTake(take)
+    take = null
+    transcribedMs.value = 0
     if (abortWait) abortWait()
     clearSubscription()
     finishing = null
@@ -323,6 +502,7 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
   if (getCurrentScope()) {
     onScopeDispose(() => {
       session += 1
+      if (take) discardTake(take)
       if (abortWait) abortWait()
       clearSubscription()
     })
@@ -335,6 +515,7 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
     error,
     recorder,
     durationMs: recorder.durationMs,
+    transcribedMs,
     level: recorder.level,
     isNative: recorder.isNative,
     isBusy,

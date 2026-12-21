@@ -35,7 +35,17 @@ class StoreRecordingRequest extends FormRequest
         $maxContextValue = (int) config('dictation.limits.max_context_value_length', 500);
 
         return [
+            'chunked' => [
+                'sometimes',
+                'boolean',
+                function (string $attribute, mixed $value, \Closure $fail) {
+                    if ($this->boolean('chunked') && ! config('dictation.parts.enabled', true)) {
+                        $fail('Chunked recordings are disabled.');
+                    }
+                },
+            ],
             'audio' => [
+                Rule::excludeIf(fn () => $this->boolean('chunked')),
                 'required',
                 'file',
                 'mimetypes:'.implode(',', $mimes),

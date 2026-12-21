@@ -19,7 +19,7 @@ use Throwable;
  */
 class DictationManager extends Manager
 {
-    public const ROUTE_ACTIONS = ['index', 'store', 'show', 'update', 'destroy', 'audio', 'retry'];
+    public const ROUTE_ACTIONS = ['index', 'store', 'show', 'update', 'destroy', 'audio', 'retry', 'parts', 'finish'];
 
     /** @var array<string, string> action => fully qualified route name, filled by routes() */
     protected array $routeNames = [];
@@ -69,7 +69,7 @@ class DictationManager extends Manager
     /**
      * Register the recording routes inside the caller's route group. Route
      * names are relative to the group's name prefix:
-     * index, store, show, update, destroy, audio, retry.
+     * index, store, show, update, destroy, audio, retry, parts, finish.
      *
      * @param  array{only?: array<int, string>, except?: array<int, string>}  $options
      */
@@ -94,6 +94,8 @@ class DictationManager extends Manager
             'destroy' => ['delete', '{recording}', 'destroy'],
             'audio' => ['get', '{recording}/audio', 'audio'],
             'retry' => ['post', '{recording}/retry', 'retry'],
+            'parts' => ['post', '{recording}/parts', 'parts'],
+            'finish' => ['post', '{recording}/finish', 'finish'],
         ];
 
         foreach ($actions as $action) {

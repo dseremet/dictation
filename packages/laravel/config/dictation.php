@@ -282,4 +282,15 @@ return [
 
     'table' => 'dictation_recordings',
 
+    'parts_table' => 'dictation_recording_parts',
+
+    'parts' => [
+        'enabled' => (bool) env('DICTATION_PARTS_ENABLED', true),
+        'max_size_kb' => 10240,
+        'max_duration_ms' => 120000,
+        'max_count' => 200,
+        'timeout' => 300,
+        'stale_minutes' => 30,
+    ],
+
 ];

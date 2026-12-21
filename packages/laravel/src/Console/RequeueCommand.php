@@ -3,6 +3,7 @@
 namespace Ditactic\Dictation\Console;
 
 use Ditactic\Dictation\DictationService;
+use Ditactic\Dictation\Exceptions\TranscriptionException;
 use Ditactic\Dictation\Models\Recording;
 use Illuminate\Console\Command;
 
@@ -27,7 +28,7 @@ class RequeueCommand extends Command
             $failed = true;
         }
 
-        $query = $service->newQuery()->orderBy('id');
+        $query = $service->newQuery()->orderBy('id')->where('path', '!=', '');
 
         if ($uuids !== []) {
             $query->whereIn('uuid', $uuids);
@@ -47,6 +48,8 @@ class RequeueCommand extends Command
 
         $recordings = $query->limit((int) $this->option('limit'))->get();
 
+        $this->closeStaleTakes($service);
+
         if ($recordings->isEmpty()) {
             $this->info('Nothing to re-queue.');
 
@@ -65,5 +68,22 @@ class RequeueCommand extends Command
         $this->info(($this->option('dry-run') ? 'Would re-queue ' : 'Re-queued ').$recordings->count().' recording(s).');
 
         return self::SUCCESS;
+    }
+
+    protected function closeStaleTakes(DictationService $service): void
+    {
+        $stale = $service->newQuery()
+            ->where('status', Recording::STATUS_RECORDING)
+            ->where('updated_at', '<', now()->subMinutes((int) config('dictation.parts.stale_minutes', 30)))
+            ->get();
+
+        foreach ($stale as $recording) {
+            $this->line(sprintf('%s  %-10s  not finished', $recording->uuid, $recording->status));
+
+            if (! $this->option('dry-run')) {
+                $service->deleteParts($recording);
+                $service->markFailed($recording, TranscriptionException::permanent('The recording was not finished.'));
+            }
+        }
     }
 }

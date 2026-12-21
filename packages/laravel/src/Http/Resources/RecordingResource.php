@@ -2,6 +2,7 @@
 
 namespace Ditactic\Dictation\Http\Resources;
 
+use Ditactic\Dictation\DictationService;
 use Ditactic\Dictation\Facades\Dictation;
 use Ditactic\Dictation\Models\Recording;
 use Illuminate\Http\Request;
@@ -35,6 +36,7 @@ class RecordingResource extends JsonResource
             'processed_at' => $recording->processed_at?->toISOString(),
             'audio_url' => $this->audioUrl($recording),
             'error' => $recording->error,
+            'transcribed_ms' => app(DictationService::class)->transcribedMs($recording),
         ];
     }
 

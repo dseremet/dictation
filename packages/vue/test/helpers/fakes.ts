@@ -5,6 +5,8 @@ import type { HttpAdapter, Recording, RecorderResult, SourceCallbacks, SourceFac
 export class FakeMediaRecorder extends EventTarget {
   static supported: string[] = ['audio/webm;codecs=opus']
   static instances: FakeMediaRecorder[] = []
+  static log: string[] = []
+  static refuse: ((count: number) => boolean) | null = null
   static isTypeSupported(mime: string): boolean {
     return FakeMediaRecorder.supported.includes(mime)
   }
@@ -13,19 +15,31 @@ export class FakeMediaRecorder extends EventTarget {
   mimeType: string
   timeslice?: number
   payload = 'fake-audio-bytes'
+  id: number
 
   constructor(
     public stream: unknown,
     options?: { mimeType?: string },
   ) {
     super()
+    if (FakeMediaRecorder.refuse?.(FakeMediaRecorder.instances.length)) {
+      throw Object.assign(new Error('Only one recorder'), { name: 'NotSupportedError' })
+    }
     this.mimeType = options?.mimeType ?? 'audio/webm'
+    this.id = FakeMediaRecorder.instances.length
     FakeMediaRecorder.instances.push(this)
   }
 
   start(timeslice?: number): void {
     this.state = 'recording'
     this.timeslice = timeslice
+    FakeMediaRecorder.log.push(`start:${this.id}`)
+  }
+
+  fail(): void {
+    const event = new Event('error') as Event & { error: Error }
+    event.error = new Error('broken')
+    this.dispatchEvent(event)
   }
 
   pause(): void {
@@ -38,6 +52,7 @@ export class FakeMediaRecorder extends EventTarget {
 
   stop(): void {
     this.state = 'inactive'
+    FakeMediaRecorder.log.push(`stop:${this.id}`)
     const event = new Event('dataavailable') as Event & { data: Blob }
     event.data = new Blob([this.payload], { type: this.mimeType })
     this.dispatchEvent(event)
@@ -47,6 +62,8 @@ export class FakeMediaRecorder extends EventTarget {
 
 export function installFakeMedia(getUserMedia?: (...args: unknown[]) => Promise<unknown>) {
   FakeMediaRecorder.instances = []
+  FakeMediaRecorder.log = []
+  FakeMediaRecorder.refuse = null
   const tracks = [{ kind: 'audio', stop: vi.fn() }]
   const stream = { getTracks: () => tracks, getAudioTracks: () => tracks }
   const gum = getUserMedia ?? vi.fn().mockResolvedValue(stream)

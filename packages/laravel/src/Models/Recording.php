@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Str;
@@ -52,7 +53,10 @@ class Recording extends Model
 
     public const STATUS_FAILED = 'failed';
 
+    public const STATUS_RECORDING = 'recording';
+
     public const STATUSES = [
+        self::STATUS_RECORDING,
         self::STATUS_PENDING,
         self::STATUS_PROCESSING,
         self::STATUS_DONE,
@@ -107,6 +111,11 @@ class Recording extends Model
         return $this->morphTo();
     }
 
+    public function parts(): HasMany
+    {
+        return $this->hasMany(RecordingPart::class, 'recording_id')->orderBy('index');
+    }
+
     public function user(): BelongsTo
     {
         $model = config('auth.providers.users.model') ?? 'App\\Models\\User';
@@ -158,6 +167,11 @@ class Recording extends Model
     protected function finalText(): Attribute
     {
         return Attribute::get(fn () => $this->transcript_corrected ?? $this->transcript ?? $this->transcript_raw);
+    }
+
+    public function isRecording(): bool
+    {
+        return $this->status === self::STATUS_RECORDING;
     }
 
     public function isPending(): bool

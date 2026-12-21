@@ -1,5 +1,6 @@
 import { ErrorCodes } from '@ditactic/dictation-protocol'
-import type { MediaRecorderSourceOptions, RecorderError, RecorderResult, RecordingSource, SourceCallbacks } from '../types'
+import type { MediaRecorderSourceOptions, RecorderError, RecorderPiece, RecorderResult, RecordingSource, SourceCallbacks } from '../types'
+import { PieceCutter } from './pieceCutter'
 
 /** Ordered preference. Chrome/Firefox → webm/opus, Safari → mp4, then ogg. */
 export const DEFAULT_MIME_TYPES = [
@@ -13,6 +14,11 @@ export const DEFAULT_MIME_TYPES = [
 ]
 
 type MediaRecorderCtor = typeof MediaRecorder
+
+interface PieceRecorder {
+  recorder: MediaRecorder
+  chunks: Blob[]
+}
 
 function recorderCtor(): MediaRecorderCtor | undefined {
   return (globalThis as { MediaRecorder?: MediaRecorderCtor }).MediaRecorder
@@ -74,11 +80,20 @@ export class MediaRecorderSource implements RecordingSource {
   private chunks: Blob[] = []
   private mime = ''
   private audioContext: AudioContext | null = null
+  private analyser: AnalyserNode | null = null
+  private levelBuffer: Uint8Array<ArrayBuffer> | null = null
   private raf = 0
   private stopping: Promise<RecorderResult> | null = null
   private startedAt = 0
   private pausedAt = 0
   private pausedTotal = 0
+  private pieceRecorder: PieceRecorder | null = null
+  private pieceIndex = 0
+  private pieceStartMs = 0
+  private cutter: PieceCutter | null = null
+  private sampler: ReturnType<typeof setInterval> | null = null
+  private emitChain: Promise<void> = Promise.resolve()
+  private piecesCancelled = false
 
   constructor(
     private readonly callbacks: SourceCallbacks,
@@ -122,11 +137,13 @@ export class MediaRecorderSource implements RecordingSource {
     this.startedAt = Date.now()
     this.pausedTotal = 0
     this.startMeter()
+    this.startPieces()
   }
 
   pause(): void {
     if (this.recorder && this.recorder.state === 'recording') {
       this.recorder.pause()
+      if (this.pieceRecorder?.recorder.state === 'recording') this.pieceRecorder.recorder.pause()
       this.pausedAt = Date.now()
     }
   }
@@ -134,6 +151,7 @@ export class MediaRecorderSource implements RecordingSource {
   resume(): void {
     if (this.recorder && this.recorder.state === 'paused') {
       this.recorder.resume()
+      if (this.pieceRecorder?.recorder.state === 'paused') this.pieceRecorder.recorder.resume()
       this.pausedTotal += Date.now() - this.pausedAt
     }
   }
@@ -146,13 +164,15 @@ export class MediaRecorderSource implements RecordingSource {
     }
     if (recorder.state === 'paused') this.pausedTotal += Date.now() - this.pausedAt
     const durationMs = Math.max(0, Date.now() - this.startedAt - this.pausedTotal)
+    this.stopPieces(durationMs)
 
     this.stopping = new Promise<RecorderResult>((resolve) => {
       const finish = () => {
         const type = this.mime || this.chunks[0]?.type || ''
         const blob = new Blob(this.chunks, type ? { type } : undefined)
+        const pending = this.emitChain
         this.cleanup()
-        resolve({ blob, mime: blob.type || type, durationMs })
+        void pending.then(() => resolve({ blob, mime: blob.type || type, durationMs }))
       }
       if (recorder.state === 'inactive') {
         finish()
@@ -169,6 +189,8 @@ export class MediaRecorderSource implements RecordingSource {
   }
 
   cancel(): void {
+    this.piecesCancelled = true
+    this.discardPieceRecorder()
     const recorder = this.recorder
     if (recorder && recorder.state !== 'inactive') {
       try {
@@ -181,6 +203,138 @@ export class MediaRecorderSource implements RecordingSource {
     this.chunks = []
   }
 
+  private takeClock(): number {
+    return Math.max(0, Date.now() - this.startedAt - this.pausedTotal)
+  }
+
+  private startPieces(): void {
+    const options = this.options.pieces
+    if (!options || !this.callbacks.onPiece || !this.stream) return
+    this.piecesCancelled = false
+    this.emitChain = Promise.resolve()
+    this.pieceIndex = 0
+    this.pieceStartMs = 0
+    try {
+      this.pieceRecorder = this.newPieceRecorder()
+    } catch {
+      this.pieceRecorder = null
+      return
+    }
+    this.cutter = new PieceCutter(options)
+    this.cutter.start(0)
+    this.sampler = setInterval(() => this.samplePieces(), 100)
+  }
+
+  private newPieceRecorder(): PieceRecorder {
+    const Ctor = recorderCtor() as MediaRecorderCtor
+    const recorder = this.mime ? new Ctor(this.stream as MediaStream, { mimeType: this.mime }) : new Ctor(this.stream as MediaStream)
+    const piece: PieceRecorder = { recorder, chunks: [] }
+    recorder.addEventListener('dataavailable', (event) => {
+      const data = (event as BlobEvent).data
+      if (data && data.size > 0) piece.chunks.push(data)
+    })
+    recorder.addEventListener('error', () => {
+      if (piece === this.pieceRecorder) this.breakPieces()
+    })
+    recorder.start()
+    return piece
+  }
+
+  private samplePieces(): void {
+    if (!this.pieceRecorder || !this.cutter || this.recorder?.state !== 'recording') return
+    const now = this.takeClock()
+    if (this.cutter.sample(this.readLevel(), now)) this.cut(now)
+  }
+
+  private cut(now: number): void {
+    const previous = this.pieceRecorder
+    if (!previous) return
+    let next: PieceRecorder
+    try {
+      next = this.newPieceRecorder()
+    } catch {
+      this.stopSampling()
+      return
+    }
+    this.pieceRecorder = next
+    this.queuePiece(previous, { index: this.pieceIndex, offsetMs: this.pieceStartMs, durationMs: now - this.pieceStartMs, last: false })
+    this.pieceIndex += 1
+    this.pieceStartMs = now
+    this.cutter?.start(now)
+  }
+
+  private stopPieces(now: number): void {
+    this.stopSampling()
+    const current = this.pieceRecorder
+    this.pieceRecorder = null
+    if (!current) return
+    if (this.pieceIndex === 0) {
+      this.stopQuietly(current)
+      return
+    }
+    this.queuePiece(current, { index: this.pieceIndex, offsetMs: this.pieceStartMs, durationMs: Math.max(0, now - this.pieceStartMs), last: true })
+  }
+
+  private queuePiece({ recorder, chunks }: PieceRecorder, info: Omit<RecorderPiece, 'blob' | 'mime'>): void {
+    const collected = new Promise<Blob>((resolve) => {
+      const done = () => resolve(new Blob(chunks, this.mime ? { type: this.mime } : undefined))
+      if (recorder.state === 'inactive') {
+        done()
+        return
+      }
+      recorder.addEventListener('stop', done, { once: true })
+      try {
+        recorder.stop()
+      } catch {
+        done()
+      }
+    })
+    this.emitChain = this.emitChain.then(async () => {
+      const blob = await collected
+      if (this.piecesCancelled) return
+      this.callbacks.onPiece?.({ ...info, blob, mime: blob.type || this.mime })
+    })
+  }
+
+  private breakPieces(): void {
+    const hadPieces = this.pieceIndex > 0
+    this.piecesCancelled = true
+    this.discardPieceRecorder()
+    if (hadPieces) this.callbacks.onPiecesFailed?.()
+  }
+
+  private discardPieceRecorder(): void {
+    this.stopSampling()
+    const current = this.pieceRecorder
+    this.pieceRecorder = null
+    if (current) this.stopQuietly(current)
+  }
+
+  private stopQuietly({ recorder }: PieceRecorder): void {
+    if (recorder.state === 'inactive') return
+    try {
+      recorder.stop()
+    } catch {
+      return
+    }
+  }
+
+  private stopSampling(): void {
+    if (this.sampler) clearInterval(this.sampler)
+    this.sampler = null
+  }
+
+  private readLevel(): number | null {
+    if (!this.analyser || !this.levelBuffer) return null
+    this.analyser.getByteTimeDomainData(this.levelBuffer)
+    let sum = 0
+    for (let i = 0; i < this.levelBuffer.length; i += 1) {
+      const v = (this.levelBuffer[i] - 128) / 128
+      sum += v * v
+    }
+    return Math.min(1, Math.sqrt(sum / this.levelBuffer.length) * 4)
+  }
+
   private startMeter(): void {
     const Ctx =
       (globalThis as { AudioContext?: typeof AudioContext }).AudioContext ||
@@ -191,18 +345,12 @@ export class MediaRecorderSource implements RecordingSource {
       const analyser = context.createAnalyser()
       analyser.fftSize = 1024
       context.createMediaStreamSource(this.stream).connect(analyser)
-      const buffer = new Uint8Array(analyser.fftSize)
+      this.analyser = analyser
+      this.levelBuffer = new Uint8Array(analyser.fftSize)
       this.audioContext = context
       const tick = () => {
         if (!this.audioContext) return
-        analyser.getByteTimeDomainData(buffer)
-        let sum = 0
-        for (let i = 0; i < buffer.length; i += 1) {
-          const v = (buffer[i] - 128) / 128
-          sum += v * v
-        }
-        const rms = Math.sqrt(sum / buffer.length)
-        this.callbacks.onLevel(Math.min(1, rms * 4))
+        this.callbacks.onLevel(this.readLevel() ?? 0)
         this.raf = requestAnimationFrame(tick)
       }
       this.raf = requestAnimationFrame(tick)
@@ -225,8 +373,11 @@ export class MediaRecorderSource implements RecordingSource {
   }
 
   private cleanup(): void {
+    this.stopSampling()
     if (this.raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.raf)
     this.raf = 0
+    this.analyser = null
+    this.levelBuffer = null
     if (this.audioContext) {
       const ctx = this.audioContext
       this.audioContext = null
