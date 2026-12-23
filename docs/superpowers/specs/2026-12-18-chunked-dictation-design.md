@@ -148,8 +148,10 @@ stop → last piece + full take
 
 - **New status** `recording` on `Recording` (in `STATUSES`, not terminal): the
   take is open and parts are arriving.
-- **New table** `dictation_recording_parts` (package migration, loaded by
-  `loadMigrationsFrom` like the existing one): `recording_id` (FK, cascade),
+- **New table** `dictation_recording_parts`, created by the host app's own
+  migration (Medi), not by the package (Damir, 2026-12-23: everything Medi
+  needs in its database lives in Medi). The package only reads and writes it
+  for chunked takes, so hosts without chunking need no table: `recording_id` (FK, cascade),
   `index` (unique with `recording_id`), `offset_ms`, `duration_ms`, `disk`,
   `path`, `mime`, `size_bytes`, `status` (pending, processing, done, failed),
   `transcript` (engine text), `raw_text` (engine `x_ditactic.raw_text`),
@@ -217,7 +219,7 @@ stop → last piece + full take
   deletes its parts. In practice that means the page closed mid-take, which the
   existing beforeunload warning already guards against.
 - **Config** (`config/dictation.php`, read with in-code defaults so hosts with
-  a published config keep working): `parts.enabled` (true), `parts.max_size_kb`
+  a published config keep working): `parts.enabled` (false; Medi turns it on), `parts.max_size_kb`
   (10240), `parts.max_duration_ms` (120000), `parts.max_count` (200),
   `parts.stale_minutes` (30).
 - Routes are added to `DictationManager::routes()` as actions `parts` and
@@ -233,7 +235,9 @@ stop → last piece + full take
   "obrađeno m:ss" from `transcribedMs` once it is above zero.
 - `config/dictation.php` (Medi's published copy): add the `parts` block so the
   settings are visible.
-- No Medi migration: the package migration runs with `php artisan migrate`.
+- `database/migrations/2026_12_18_000000_create_dictation_recording_parts_table.php`
+  creates the parts table; `DICTATION_PARTS_ENABLED` (default on in Medi's
+  config, off in the package) switches chunking on.
 
 ### Deploy
 

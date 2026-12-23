@@ -63,6 +63,7 @@ abstract class TestCase extends Orchestra
         $app['config']->set('filesystems.default', 'local');
 
         $app['config']->set('dictation.driver', 'fake');
+        $app['config']->set('dictation.parts.enabled', true);
         $app['config']->set('dictation.storage.disk', 'local');
         $app['config']->set('dictation.authorizer', NoteAuthorizer::class);
         $app['config']->set('dictation.prompt_terms', ['Amoksicilin', ['canonical' => 'Hipohondrij', 'variants' => ['hipo hondrij'], 'weight' => 2]]);

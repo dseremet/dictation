@@ -39,7 +39,7 @@ class StoreRecordingRequest extends FormRequest
                 'sometimes',
                 'boolean',
                 function (string $attribute, mixed $value, \Closure $fail) {
-                    if ($this->boolean('chunked') && ! config('dictation.parts.enabled', true)) {
+                    if ($this->boolean('chunked') && ! config('dictation.parts.enabled', false)) {
                         $fail('Chunked recordings are disabled.');
                     }
                 },

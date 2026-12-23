@@ -179,6 +179,7 @@ class DictationService
             'disk' => (string) config('dictation.storage.disk', 'local'),
             'path' => '',
             'context' => $this->cleanContext($attributes['context'] ?? null),
+            'engine_meta' => ['chunked' => true],
         ]);
         $recording->save();
 
@@ -377,6 +378,7 @@ class DictationService
                 'engine_meta' => [
                     'raw_text' => TranscriptJoiner::join($parts->pluck('raw_text')->all(), false),
                     'parts' => $parts->count(),
+                    'chunked' => true,
                 ],
                 'attempts' => $locked->attempts + 1,
             ]);
@@ -491,9 +493,14 @@ class DictationService
         return [$mime, $extension];
     }
 
+    public function isChunked(Recording $recording): bool
+    {
+        return ($recording->engine_meta['chunked'] ?? false) === true;
+    }
+
     public function transcribedMs(Recording $recording): ?int
     {
-        if (! in_array($recording->status, [Recording::STATUS_RECORDING, Recording::STATUS_PROCESSING], true)) {
+        if (! $this->isChunked($recording) || ! in_array($recording->status, [Recording::STATUS_RECORDING, Recording::STATUS_PROCESSING], true)) {
             return null;
         }
 
@@ -667,7 +674,9 @@ class DictationService
 
     public function delete(Recording $recording, bool $force = false): void
     {
-        $this->deleteParts($recording);
+        if ($this->isChunked($recording)) {
+            $this->deleteParts($recording);
+        }
 
         $disk = $this->disk($recording);
 

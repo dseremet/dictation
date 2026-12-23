@@ -119,7 +119,14 @@ This registers, relative to the group:
 
 ### Chunked takes
 
-A long take can be transcribed while it is still being recorded:
+A long take can be transcribed while it is still being recorded. It is off by default; the host app
+turns it on with `DICTATION_PARTS_ENABLED=true` and creates the parts table in its own migrations
+(name from `dictation.parts_table`, default `dictation_recording_parts`): `id`, `recording_id`
+(FK to the recordings table, cascade on delete), `index` (unique with `recording_id`), `offset_ms`,
+`duration_ms`, `disk`, `path`, `mime`, `size_bytes`, `status` (default `pending`), `transcript`,
+`raw_text`, `segments` (json), `detected_language`, `warnings` (json), `engine_model`, `engine_ms`,
+`attempts` (default 0), `error`, timestamps. Recordings that were not recorded in pieces never touch
+that table.
 
 1. `POST /` with `chunked=1` and no `audio` opens the take (`status: recording`). Refused with `422` when `parts.enabled` is false.
 2. `POST /{recording}/parts` with `audio`, `index` (0-based), `offset_ms` and `duration_ms` for every piece; each piece gets its own `TranscribeRecordingPart` job. Re-sending an index replaces a piece that is not done yet.
